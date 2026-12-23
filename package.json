@@ -1,6 +1,6 @@
 {
   "name": "magpie-tokenhub-personal",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Magpie plugin for Tencent Cloud TokenHub Personal Token Plan (Common & Hy): quota tracking, auto API key discovery, and dynamic model capabilities",
   "scripts": {
     "test": "node --test test/*.test.mjs"

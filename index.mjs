@@ -41,37 +41,39 @@ const TIER_NAMES = {
 const OWNED_MODEL_STATUSES = new Set(["ACTIVE", "USED_UP"])
 const OFFLINE_STATUSES = new Set(["discontinued", "offline", "pre-offline"])
 
-const DEFAULT_MODEL_IDS = [
-  "hy4",
-  "hy3",
-  "deepseek-v4.1-flash",
-  "deepseek-v4-pro",
-  "glm-5.3",
-  "glm-5.3-flash",
-  "kimi-k3",
-  "minimax-m3",
-]
+// Personal plan snapshot for API-key-only mode and missing specs, not an allowlist.
+// https://cloud.tencent.com/document/product/1823/130060
+const DEFAULT_MODELS = new Map([
+  ["hy4", { output: 64_000 }],
+  ["hy4-flash", { output: 64_000 }],
+  ["deepseek-v4.1-flash-1214", { output: 384_000 }],
+  ["deepseek-v4-pro-0813", { output: 384_000, image: false }],
+  ["glm-5.4", { output: 128_000 }],
+  ["glm-5.3", { output: 128_000, image: false }],
+  ["glm-5.3-flash", { output: 128_000 }],
+  ["kimi-k3", { context: 1_000_000, output: 1_000_000 }],
+  ["kimi-k3.1-pro", { output: 1_024_000 }],
+  ["minimax-m3", { context: 1_000_000, output: 1_000_000 }],
+  ["minimax-m4", { output: 256_000 }],
+  ["minimax-m4-highspeed", { output: 256_000 }],
+])
+
+// Retired IDs can linger in the personal list after disappearing from the catalog.
+// https://cloud.tencent.com/announce/detail/2391, /2559 and /2602 (Beijing time).
+const RETIRED_AT = new Map([
+  ["hy3-preview", Date.parse("2026-08-31T00:00:00+08:00")],
+  ["hy4-preview", Date.parse("2026-12-07T00:00:00+08:00")],
+  ["hy3", Date.parse("2026-12-30T00:00:00+08:00")],
+])
+
+function isOffline(status) {
+  return OFFLINE_STATUSES.has(String(status ?? "").trim().toLowerCase().replaceAll("_", "-"))
+}
 
 function buildDefaultModels(baseURL) {
-  return Object.fromEntries(
-    DEFAULT_MODEL_IDS.map((id) => [
-      id,
-      {
-        id,
-        providerID: PROVIDER,
-        name: id,
-        api: { id, url: baseURL, npm: "@ai-sdk/openai-compatible" },
-        limit: { context: 128_000, output: 16_384 },
-        capabilities: {
-          reasoning: true,
-          toolcall: true,
-          input: { text: true, image: id.startsWith("hy") || id.startsWith("kimi") },
-          output: { text: true },
-        },
-        variants: {},
-      },
-    ]),
-  )
+  return Object.fromEntries(Array.from(DEFAULT_MODELS.keys(), (id) => [
+    id, toModel({ ModelId: id }, undefined, baseURL),
+  ]))
 }
 
 function siteOf(raw) {
@@ -254,22 +256,50 @@ function parseTokenLimit(raw) {
   const base = Number(m[1])
   if (!Number.isFinite(base) || base <= 0) return undefined
   const unit = m[2]?.toLowerCase()
-  const mult = unit === "m" ? 1_000_000 : unit === "k" ? 1_000 : 1
-  return Math.round(base * mult)
+  const mult = { m: 1_000_000, k: 1_000 }[unit] ?? 1
+  const tokens = Math.round(base * mult)
+  return Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined
 }
 
-function describePackage(series, pkg, hasOtherActive) {
-  const status = String(pkg?.PackageStatus ?? "").trim().toUpperCase()
-  if (status === "UNPURCHASED" || !status) return null
+function cycleNotice(pkg, resetsAt) {
+  const ms = Date.parse(resetsAt) - Date.now()
+  if (!(ms > 0 && ms <= 24 * 60 * 60 * 1000)) return ""
+  const nextCycle = Number(pkg.CurrentCycle) < Number(pkg.TotalCycles) && pkg.PeriodEndDate === resetsAt.slice(0, 10)
+  return nextCycle ? " · 24 小时内重置" : " · 24 小时内到期"
+}
 
+function deductionHint(entries) {
+  const active = entries.filter((e) => e.status === "ACTIVE" && (e.total === 0 || e.remaining > 0))
+  if (active.length !== 2) return null
+  const [a, b] = active.map((e) => Date.parse(e.bar.resetsAt))
+  const now = Date.now()
+  const earlier = a < b ? active[0] : active[1]
+  const known = a > now && b > now && a !== b
+  return {
+    name: "双套餐共有模型",
+    display: known ? `本周期预计优先抵扣${earlier.series.label}` : "优先抵扣本周期较早到期的套餐",
+    text: true,
+  }
+}
+
+function cycleCredits(pkg, status) {
   const usedRaw = Number(pkg.TotalUsed ?? 0)
   // CycleCredits is the current cycle's allowance; TotalCredits is cumulative across all cycles.
   const cycleRaw = Number(pkg.CycleCredits ?? 0)
   const totalRaw = cycleRaw > 0 ? cycleRaw : Number(pkg.TotalCredits ?? 0)
   const used = Number.isFinite(usedRaw) && usedRaw >= 0 ? usedRaw : 0
   const total = Number.isFinite(totalRaw) && totalRaw >= 0 ? totalRaw : 0
-  const remaining = total - used
-  const percent = total > 0 ? Math.round((used / total) * 1000) / 10 : undefined
+  const exhausted = status === "USED_UP" || (total > 0 && used >= total)
+  const remaining = exhausted ? 0 : Math.max(0, total - used)
+  const percent = total > 0 ? Math.round((used / total) * 1000) / 10 : 0
+  return { used, total, remaining, exhausted, percent: exhausted ? 100 : percent }
+}
+
+function describePackage(series, pkg, hasOtherActive) {
+  const status = String(pkg?.PackageStatus ?? "").trim().toUpperCase()
+  if (status === "UNPURCHASED" || !status) return null
+
+  const { used, total, remaining, exhausted, percent } = cycleCredits(pkg, status)
   const tier = tierLabel(pkg.PrepayInquiryKey)
   const resetsAt = cycleResetTime(pkg)
 
@@ -278,7 +308,7 @@ function describePackage(series, pkg, hasOtherActive) {
   // duplicated `每天用掉的积分` clutter.
   const bar = {
     name: series.label,
-    ...(percent !== undefined ? { used: percent } : { used: 0 }),
+    used: percent,
     ...(resetsAt ? { resetsAt } : {}),
     ...((status === "EXPIRED" || status === "USED_UP") && hasOtherActive ? { aside: true } : {}),
   }
@@ -287,11 +317,12 @@ function describePackage(series, pkg, hasOtherActive) {
   if (status === "EXPIRED") {
     detailText = total > 0 ? `${formatNumber(used)} / ${formatNumber(total)} · 已过期` : "已过期"
   } else if (total > 0) {
-    const remStr = remaining <= 0 ? "已用尽" : `余 ${formatNumber(remaining)}`
+    const remStr = exhausted ? "已用尽" : `余 ${formatNumber(remaining)}`
     detailText = `${formatNumber(used)} / ${formatNumber(total)}（${remStr}）`
   } else {
-    detailText = `已用 ${formatNumber(used)}`
+    detailText = exhausted ? "已用尽" : `已用 ${formatNumber(used)}`
   }
+  if (OWNED_MODEL_STATUSES.has(status)) detailText += cycleNotice(pkg, resetsAt)
 
   const detail = {
     name: `${series.label}积分`,
@@ -357,6 +388,9 @@ async function readUsage(cred) {
     ...entries.map((e) => e.detail),
   ]
 
+  const hint = deductionHint(entries)
+  if (hint) windows.push(hint)
+
   if (errs.length) {
     const failedNames = targets
       .filter((_, idx) => settled[idx].status === "rejected")
@@ -386,30 +420,49 @@ async function fetchAllTextModels(cred) {
   const rest = pages > 0
     ? await Promise.all(
         Array.from({ length: pages }, (_, i) =>
-          callTokenHub(cred, "DescribeModelList", { Limit: limit, Offset: (i + 1) * limit, ModelTypes: ["Text"] }),
+          callTokenHub(cred, "DescribeModelList", { Limit: limit, Offset: (i + 1) * limit, ModelTypes: ["Text"] })
+            .catch(() => null),
         ),
       )
     : []
   const byId = new Map()
   for (const page of [first, ...rest]) {
     for (const m of page?.ModelSet ?? []) {
-      if (m?.ModelId) byId.set(String(m.ModelId), m)
+      const id = String(m?.ModelId ?? "").trim().toLowerCase()
+      if (id) byId.set(id, m)
     }
   }
   return byId
 }
 
-function toModel(item, spec, baseURL, previous) {
-  const id = String(item.ModelId)
-  const tags = Array.isArray(spec?.Tags) ? spec.Tags : []
-  const modelSpec = spec?.ModelSpec ?? {}
-  const context = parseTokenLimit(modelSpec.ContextLength) ?? (previous?.limit?.context || 128_000)
-  const output = parseTokenLimit(modelSpec.MaxOutputToken) ?? (previous?.limit?.output || 16_384)
+function modelCapabilities(item, spec, defaults, previous) {
+  // Missing tags alone do not revoke known capabilities.
+  const tags = [spec?.Tags, item.Tags].filter(Array.isArray).flat()
+    .map((tag) => String(tag).toLowerCase().replace(/[\s_-]/g, ""))
+  const has = (...labels) => labels.some((label) => tags.includes(label))
+  const image = has("视觉理解", "多模态理解", "图片理解", "图像理解", "图片、视频理解", "vision", "image")
+    || (previous?.input?.image ?? (defaults != null && defaults.image !== false))
+  const reasoning = has("深度思考", "深度思考（保留式思考）", "推理", "reasoning", "thinking")
+    || (previous?.reasoning ?? (defaults != null))
+  const toolcall = !has("不支持工具调用", "不支持函数调用") && (previous?.toolcall
+    ?? (defaults != null || has("工具调用", "函数调用", "functioncalling", "toolcalling", "toolcall")))
 
-  const hasVisionTag = tags.includes("视觉理解") || tags.includes("多模态理解")
-  const hasReasoningTag = tags.includes("深度思考")
-  const image = spec ? hasVisionTag : Boolean(previous?.capabilities?.input?.image)
-  const reasoning = spec ? hasReasoningTag : Boolean(previous?.capabilities?.reasoning)
+  return {
+    ...previous,
+    reasoning,
+    toolcall,
+    input: { ...previous?.input, text: true, image },
+    output: { ...previous?.output, text: true },
+  }
+}
+
+function toModel(item, spec, baseURL, previous) {
+  const id = String(item.ModelId).trim().toLowerCase()
+  const defaults = DEFAULT_MODELS.get(id)
+  const limit = (field, key, fallback) => parseTokenLimit(spec?.ModelSpec?.[field])
+    ?? parseTokenLimit(item.ModelSpec?.[field]) ?? parseTokenLimit(previous?.limit?.[key]) ?? fallback
+  const context = limit("ContextLength", "context", defaults ? defaults.context ?? 1_024_000 : 128_000)
+  const output = limit("MaxOutputToken", "output", defaults?.output ?? 16_384)
 
   return {
     ...previous,
@@ -418,20 +471,7 @@ function toModel(item, spec, baseURL, previous) {
     name: String(spec?.DisplayName || item.DisplayName || spec?.ModelName || previous?.name || id),
     api: { id, url: baseURL, npm: "@ai-sdk/openai-compatible" },
     limit: { context, output },
-    capabilities: {
-      ...previous?.capabilities,
-      reasoning,
-      toolcall: previous?.capabilities?.toolcall !== false,
-      input: {
-        ...previous?.capabilities?.input,
-        text: true,
-        image,
-      },
-      output: {
-        ...previous?.capabilities?.output,
-        text: true,
-      },
-    },
+    capabilities: modelCapabilities(item, spec, defaults, previous?.capabilities),
     variants: previous?.variants ?? {},
   }
 }
@@ -446,22 +486,23 @@ async function fetchPersonalModels(cred, previousModels = {}) {
       })),
     )
     const owned = pkgResults
-      .filter((r) => r.status === "fulfilled" && OWNED_MODEL_STATUSES.has(String(r.value.pkg?.PackageStatus ?? "").toUpperCase()))
+      .filter((r) => r.status === "fulfilled" && OWNED_MODEL_STATUSES.has(String(r.value.pkg?.PackageStatus ?? "").trim().toUpperCase()))
       .map((r) => r.value.series)
-    if (owned.length) {
-      targetSeries = owned
-    } else {
-      const authErr = pkgResults.find((r) => r.status === "rejected" && r.reason?.refused)?.reason
-      if (authErr && pkgResults.every((r) => r.status === "rejected")) throw authErr
+    if (!owned.length) {
+      const failed = pkgResults.find((r) => r.status === "rejected")
+      if (failed) throw failed.reason
+      return {}
     }
+    targetSeries = owned
   }
 
   const [seriesModelResults, catalogResult] = await Promise.all([
     Promise.allSettled(
-      targetSeries.map(async (s) => ({
-        series: s,
-        models: (await callTokenHub(cred, "DescribeTokenPlanPersonalModelList", { ProductType: s.productType }))?.Models ?? [],
-      })),
+      targetSeries.map(async (series) => {
+        const result = await callTokenHub(cred, "DescribeTokenPlanPersonalModelList", { ProductType: series.productType })
+        if (!Array.isArray(result?.Models)) throw new Error(`${series.label}模型列表格式异常`)
+        return { series, models: result.Models }
+      }),
     ),
     fetchAllTextModels(cred).catch(() => null),
   ])
@@ -473,22 +514,25 @@ async function fetchPersonalModels(cred, previousModels = {}) {
   }
 
   const merged = new Map()
-  for (const { models } of okLists) {
+  const now = Date.now()
+  for (const { series, models } of okLists) {
     for (const item of models) {
-      const id = String(item?.ModelId ?? "").trim()
-      if (!id || merged.has(id)) continue
-      merged.set(id, item)
+      const id = String(item?.ModelId ?? "").trim().toLowerCase()
+      if (!id || now >= (RETIRED_AT.get(id) ?? Infinity) || isOffline(item.Status)) continue
+      const spec = catalogResult?.get(id)
+      if (isOffline(spec?.Status)) continue
+      if (!merged.has(id)) {
+        merged.set(id, { model: toModel(item, spec, cred.site.chatURL, previousModels[id]), labels: new Set() })
+      }
+      merged.get(id).labels.add(series.label)
     }
   }
 
-  const out = {}
-  for (const [id, item] of merged) {
-    const spec = catalogResult?.get(id)
-    const status = String(spec?.Status ?? "").trim().toLowerCase()
-    if (status && OFFLINE_STATUSES.has(status)) continue
-    out[id] = toModel(item, spec, cred.site.chatURL, previousModels[id])
-  }
-  return Object.keys(out).length ? out : previousModels
+  // A successful empty list is authoritative; never resurrect the host's old list.
+  return Object.fromEntries(Array.from(merged, ([id, { model, labels }]) => {
+    const name = model.name.replace(/ · (?:通用版|Hy 版|通用版\/Hy 版)$/, "")
+    return [id, { ...model, name: `${name} · ${[...labels].join("/")}` }]
+  }))
 }
 
 async function startSignIn() {

@@ -9,16 +9,24 @@
 
 - **双套餐额度聚合**（`DescribeTokenPlanPersonalPackage`）：
   - 同时查询 **通用 Token Plan**（`personal`）与 **Hy Token Plan**（`personal-hunyuan`），自动跳过未购买系列；
-  - 在 `magpie quota`、桌面端卡片与状态栏展示各套餐已用积分、总积分、使用百分比、套餐档位（Lite / Standard / Pro / Max）、当前周期、到期时间及自动续费标记；
-  - 两个套餐并发查询，单侧失败不丢另一侧数据，已过期套餐自动设为 `aside` 避免影响路由。
+  - 按当前周期展示积分、使用百分比和套餐档位，区分已用尽、已过期和未来 24 小时内重置或到期；
+  - 两个套餐都可用时，为共有模型提示本周期预计优先抵扣的套餐。时间相同或无法判断时只展示[官方抵扣规则](https://cloud.tencent.com/document/product/1823/133811)，实际扣费由腾讯云决定；
+  - 单侧查询失败不丢另一侧数据，有可用套餐时将已过期或已用尽的套餐标为 `aside`。
 - **动态模型发现与能力补全**（`DescribeTokenPlanPersonalModelList` + `DescribeModelList`）：
-  - 根据已激活的个人版套餐自动合并可用模型（去重，过滤 `discontinued` / `offline` / `pre-offline` 状态）；
-  - 实时拉取每个模型的 `ContextLength`（上下文窗口）、`MaxOutputToken`（最大输出），以及 `Tags`（`深度思考` → `reasoning`、`视觉理解`/`多模态理解` → `input.image`）；
-  - 保留用户在 magpie 中已配置的 `options` / `variants`。
+  - 自动模式查询已开通的套餐（包含本周期已用尽的套餐），模型名后标注来源，例如 `Hy4 · 通用版/Hy 版`。展示归属不表示还有剩余额度，也不改变请求 ID；
+  - 只展示套餐接口返回的模型，按 ID 去重，过滤已公告下线的旧 ID 及 `discontinued` / `offline` / `pre-offline` 状态。成功返回空列表时不恢复旧模型；
+  - 识别图片理解、深度思考和工具调用标签，保留用户的 `options` / `variants`。规格缺失时依次使用套餐规格、宿主传入的历史规格、内置规格和通用默认值。
 - **免手动复制共享 API Key**：
   - 登录时填入腾讯云 CAM `SecretId` / `SecretKey`，若共享 API Key（`sk-tp-…`）留空，插件自动调用 `DescribeTokenPlanPersonalApiKey` + `DescribeTokenPlanPersonalApiKeySecret` 拉取明文并存入 magpie；
   - 支持中国站（`cn` · `ap-guangzhou` → `https://tokenhub.tencentmaas.com/plan/v3`）与国际站（`intl` · `ap-singapore` → `https://tokenhub-intl.tencentmaas.com/plan/v3`）。
 - **零外部依赖**：纯 ESM + Node/Bun 内置 `node:crypto` 实现 `TC3-HMAC-SHA256` 签名，不依赖全局安装 `thcli`。
+
+## v0.2.0 变更
+
+- 仅配置 API Key 时使用静态列表（新增 Hy4 Flash、GLM-5.4、MiniMax-M4 等），不查询套餐权益。Hy4 和 Hy4 Flash 默认上下文为 1,024,000，最大输出为 64,000；在线规格优先。
+- 配置 CAM 后，新型号随[个人版套餐](https://cloud.tencent.com/document/product/1823/130060)接口自动发现，无需修改静态列表。公测不等于套餐可用。规格目录后续分页失败时，保留成功页面的数据。
+- 移除 [Hy4 Preview](https://cloud.tencent.com/announce/detail/2559)；[Hy3](https://cloud.tencent.com/announce/detail/2602) 不再默认推荐，动态列表自北京时间 2026-12-30 00:00 起过滤该 ID。不会替用户修改既有模型配置。
+- 新增模型套餐归属、双套餐共有模型抵扣提示和临近重置/到期提醒。
 
 ## 安装与使用
 

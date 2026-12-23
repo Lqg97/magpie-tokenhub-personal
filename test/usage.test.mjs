@@ -185,3 +185,45 @@ test("missing SecretId/SecretKey makes zero requests and loader uses site chatUR
   const intlLoader = await server.auth.loader(async () => ({ type: "api", key: "sk-tp-only", metadata: { site: "intl" } }))
   assert.deepEqual(intlLoader, { baseURL: "https://tokenhub-intl.tencentmaas.com/plan/v3", apiKey: "sk-tp-only" })
 })
+
+test("shared models prefer the earlier cycle, not the earlier subscription expiry", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-12-23T12:00:00+08:00"))
+  mockPackages(t, {
+    personal: { PackageStatus: "ACTIVE", ExpireTime: "2026-12-24 08:00:00" },
+    "personal-hunyuan": {
+      PackageStatus: "ACTIVE", ExpireTime: "2027-02-24 05:00:00", PeriodEndDate: "2026-12-24",
+      CurrentCycle: 1, TotalCycles: 3,
+    },
+  })
+  const { windows } = await (await plugin.server()).auth.usage(fullAuth())
+  assert.match(windows[2].display, /24 小时内到期/)
+  assert.match(windows[3].display, /24 小时内重置/)
+  assert.deepEqual(windows[4], { name: "双套餐共有模型", display: "本周期预计优先抵扣Hy 版", text: true })
+})
+
+test("missing or equal cycle times do not invent a preferred series", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-12-23T12:00:00+08:00"))
+  const pkg = { PackageStatus: "ACTIVE" }
+  mockPackages(t, { personal: pkg, "personal-hunyuan": pkg })
+  const server = await plugin.server()
+  for (const time of [undefined, "2027-01-20 12:00:00"]) {
+    pkg.ExpireTime = time
+    const { windows } = await server.auth.usage(fullAuth())
+    assert.equal(windows[4].display, "优先抵扣本周期较早到期的套餐")
+    assert.doesNotMatch(windows[2].display, /24 小时/)
+  }
+})
+
+test("USED_UP overrides lagging credit totals even when the allowance is missing", async (t) => {
+  const pkg = { PackageStatus: "USED_UP", TotalUsed: 20 }
+  mockPackages(t, { personal: pkg, "personal-hunyuan": { PackageStatus: "ACTIVE" } })
+  const server = await plugin.server()
+  for (const credits of [undefined, 100]) {
+    pkg.CycleCredits = credits
+    const { windows } = await server.auth.usage(fullAuth())
+    assert.equal(windows[0].used, 100)
+    assert.equal(windows[0].aside, true)
+    assert.match(windows[2].display, /已用尽/)
+    assert.equal(windows.length, 4)
+  }
+})
