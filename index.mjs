@@ -184,7 +184,8 @@ async function callTokenHub(cred, action, body = {}, { timestamp } = {}) {
   if (json.Response.Error) {
     const err = json.Response.Error
     const code = String(err.Code ?? "")
-    throw Object.assign(new Error(`${code ? `${code}: ` : ""}${err.Message || action + " 调用失败"}`), {
+    const message = err.Message || `${action} 调用失败`
+    throw Object.assign(new Error(code ? `${code}: ${message}` : message), {
       code,
       requestId: json.Response.RequestId,
       refused: code.startsWith("AuthFailure."),
@@ -295,9 +296,23 @@ function cycleCredits(pkg, status) {
   return { used, total, remaining, exhausted, percent: exhausted ? 100 : percent }
 }
 
+// https://cloud.tencent.com/document/product/1823/140967 — non-active plans can still report historical credits.
+const INACTIVE_LABELS = new Map([
+  ["EXPIRED", "已过期"], ["DESTROYED", "已销毁"], ["STOPPED", "已停止"],
+  ["ISOLATED", "隔离/欠费"], ["PROCESSING", "处理中"], ["FAILED", "创建失败"],
+])
+
 function describePackage(series, pkg, hasOtherActive) {
   const status = String(pkg?.PackageStatus ?? "").trim().toUpperCase()
   if (status === "UNPURCHASED" || !status) return null
+
+  if (!OWNED_MODEL_STATUSES.has(status)) {
+    const label = INACTIVE_LABELS.get(status) ?? "状态未知"
+    return {
+      series, status, remaining: 0,
+      detail: { name: `${series.label}状态`, display: label, text: true },
+    }
+  }
 
   const { used, total, remaining, exhausted, percent } = cycleCredits(pkg, status)
   const tier = tierLabel(pkg.PrepayInquiryKey)
@@ -310,19 +325,17 @@ function describePackage(series, pkg, hasOtherActive) {
     name: series.label,
     used: percent,
     ...(resetsAt ? { resetsAt } : {}),
-    ...((status === "EXPIRED" || status === "USED_UP") && hasOtherActive ? { aside: true } : {}),
+    ...(status === "USED_UP" && hasOtherActive ? { aside: true } : {}),
   }
 
   let detailText
-  if (status === "EXPIRED") {
-    detailText = total > 0 ? `${formatNumber(used)} / ${formatNumber(total)} · 已过期` : "已过期"
-  } else if (total > 0) {
+  if (total > 0) {
     const remStr = exhausted ? "已用尽" : `余 ${formatNumber(remaining)}`
     detailText = `${formatNumber(used)} / ${formatNumber(total)}（${remStr}）`
   } else {
     detailText = exhausted ? "已用尽" : `已用 ${formatNumber(used)}`
   }
-  if (OWNED_MODEL_STATUSES.has(status)) detailText += cycleNotice(pkg, resetsAt)
+  detailText += cycleNotice(pkg, resetsAt)
 
   const detail = {
     name: `${series.label}积分`,
@@ -382,9 +395,10 @@ async function readUsage(cred) {
     }
   }
 
-  const planParts = entries.map((e) => (e.tier ? `${e.series.label} ${e.tier}` : e.series.label))
+  const available = entries.filter((e) => e.bar)
+  const planParts = available.map((e) => (e.tier ? `${e.series.label} ${e.tier}` : e.series.label))
   const windows = [
-    ...entries.map((e) => e.bar),
+    ...available.map((e) => e.bar),
     ...entries.map((e) => e.detail),
   ]
 
@@ -404,7 +418,7 @@ async function readUsage(cred) {
   }
 
   const out = {
-    plan: planParts.join(" + "),
+    plan: planParts.join(" + ") || "暂无生效套餐",
     windows,
     signIn: "kept",
   }
@@ -536,6 +550,7 @@ async function fetchPersonalModels(cred, previousModels = {}) {
 }
 
 async function startSignIn() {
+  const { Bun } = globalThis
   const html = (await Bun.file(SIGNIN_PAGE).text())
     .replaceAll("{{CN_CAM_URL}}", SITES.cn.camURL)
     .replaceAll("{{CN_CONSOLE_URL}}", SITES.cn.consoleURL)

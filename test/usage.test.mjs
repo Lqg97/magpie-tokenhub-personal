@@ -111,7 +111,7 @@ test("uses PeriodEndDate as resetsAt when CurrentCycle < TotalCycles", async (t)
   assert.equal(u.windows[1].display, "120 / 780（余 660）")
 })
 
-test("marks EXPIRED series aside when another series is ACTIVE", async (t) => {
+test("reports EXPIRED as status only when another series is ACTIVE", async (t) => {
   mockPackages(t, {
     personal: {
       PackageStatus: "ACTIVE",
@@ -127,10 +127,24 @@ test("marks EXPIRED series aside when another series is ACTIVE", async (t) => {
     },
   })
   const u = await (await plugin.server()).auth.usage(fullAuth())
-  assert.equal(u.windows.length, 4)
+  assert.equal(u.plan, "通用版 Standard")
+  assert.equal(u.windows.length, 3)
   assert.equal(u.windows[0].aside, undefined)
-  assert.equal(u.windows[1].aside, true)
-  assert.match(u.windows[3].display, /已过期/)
+  assert.deepEqual(u.windows[2], { name: "Hy 版状态", display: "已过期", text: true })
+})
+
+test("inactive accounts never expose historical credits or reset dates as available", async (t) => {
+  const pkg = { CycleCredits: 1560, TotalUsed: 0, ExpireTime: "2026-11-28 14:52:59" }
+  mockPackages(t, { personal: { PackageStatus: "UNPURCHASED" }, "personal-hunyuan": pkg })
+  const server = await plugin.server()
+  for (const [status, label] of Object.entries({
+    destroyed: "已销毁", isolated: "隔离/欠费", stopped: "已停止", processing: "处理中", failed: "创建失败", other: "状态未知",
+  })) {
+    pkg.PackageStatus = status
+    const usage = await server.auth.usage(fullAuth())
+    assert.equal(usage.plan, "暂无生效套餐")
+    assert.deepEqual(usage.windows, [{ name: "Hy 版状态", display: label, text: true }])
+  }
 })
 
 test("partial API failure keeps surviving series window", async (t) => {

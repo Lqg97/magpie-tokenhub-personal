@@ -11,7 +11,7 @@
   - 同时查询 **通用 Token Plan**（`personal`）与 **Hy Token Plan**（`personal-hunyuan`），自动跳过未购买系列；
   - 按当前周期展示积分、使用百分比和套餐档位，区分已用尽、已过期和未来 24 小时内重置或到期；
   - 两个套餐都可用时，为共有模型提示本周期预计优先抵扣的套餐。时间相同或无法判断时只展示[官方抵扣规则](https://cloud.tencent.com/document/product/1823/133811)，实际扣费由腾讯云决定；
-  - 单侧查询失败不丢另一侧数据，有可用套餐时将已过期或已用尽的套餐标为 `aside`。
+  - 单侧查询失败不丢另一侧数据，有可用套餐时将已用尽的套餐标为 `aside`。已销毁、已停止、隔离等[非生效状态](https://cloud.tencent.com/document/product/1823/140967)只显示状态，不将历史积分计作余额。
 - **动态模型发现与能力补全**（`DescribeTokenPlanPersonalModelList` + `DescribeModelList`）：
   - 自动模式查询已开通的套餐（包含本周期已用尽的套餐），模型名后标注来源，例如 `Hy4 · 通用版/Hy 版`。展示归属不表示还有剩余额度，也不改变请求 ID；
   - 只展示套餐接口返回的模型，按 ID 去重，过滤已公告下线的旧 ID 及 `discontinued` / `offline` / `pre-offline` 状态。成功返回空列表时不恢复旧模型；
